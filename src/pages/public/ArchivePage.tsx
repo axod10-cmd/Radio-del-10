@@ -1,15 +1,11 @@
 import React, { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
-import type { Recording, Channel } from '../../types/database'
+import { getLocalRecordings, type RecordingWithChannel } from '../../lib/localRecordings'
 import { Card } from '../../components/ui/Card'
 import { Spinner } from '../../components/ui/Spinner'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Disc, Play, Pause, Clock, Calendar, Headphones } from 'lucide-react'
 import { formatDate, formatDuration } from '../../utils/formatters'
-
-interface RecordingWithChannel extends Recording {
-  channel?: Channel
-}
 
 export const ArchivePage: React.FC = () => {
   const [recordings, setRecordings] = useState<RecordingWithChannel[]>([])
@@ -22,15 +18,26 @@ export const ArchivePage: React.FC = () => {
     async function loadRecordings() {
       try {
         setLoading(true)
-        const { data, error } = await supabase
-          .from('recordings')
-          .select('*, channel:channels(*)')
-          .eq('status', 'published')
-          .eq('is_published', true)
-          .order('recorded_at', { ascending: false })
+        const localRecs = await getLocalRecordings(true)
+        let remoteRecs: RecordingWithChannel[] = []
 
-        if (error) throw error
-        setRecordings(data || [])
+        try {
+          const { data, error } = await supabase
+            .from('recordings')
+            .select('*, channel:channels(*)')
+            .eq('status', 'published')
+            .eq('is_published', true)
+            .order('recorded_at', { ascending: false })
+
+          if (!error && data) {
+            remoteRecs = data
+          }
+        } catch {}
+
+        const merged = [...localRecs, ...remoteRecs].sort(
+          (a, b) => new Date(b.recorded_at || 0).getTime() - new Date(a.recorded_at || 0).getTime()
+        )
+        setRecordings(merged)
       } catch (err) {
         console.error('Error loading recordings:', err)
       } finally {

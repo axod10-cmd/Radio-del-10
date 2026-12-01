@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { Room, RoomEvent, Track, createLocalTracks } from 'livekit-client'
 import { LIVEKIT_URL, requestLiveKitToken } from '../lib/livekit'
 import { supabase } from '../lib/supabase'
+import { saveLocalRecording, type RecordingWithChannel } from '../lib/localRecordings'
 import { useAuth } from '../context/AuthContext'
 import type { Broadcast } from '../types/database'
 
@@ -15,6 +16,8 @@ interface UseBroadcastReturn {
   listenerCount: number
   connectionState: string
   currentBroadcast: Broadcast | null
+  lastSavedRecording: RecordingWithChannel | null
+  isRecording: boolean
   error: string | null
 
   // Mic
@@ -39,6 +42,10 @@ export function useBroadcast(): UseBroadcastReturn {
   const analyserRef = useRef<AnalyserNode | null>(null)
   const animationFrameRef = useRef<number | null>(null)
   const testStreamRef = useRef<MediaStream | null>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const recordingStreamRef = useRef<MediaStream | null>(null)
+  const recordedChunksRef = useRef<Blob[]>([])
+  const durationRef = useRef(0)
 
   const [isConnected, setIsConnected] = useState(false)
   const [isBroadcasting, setIsBroadcasting] = useState(false)
@@ -48,6 +55,8 @@ export function useBroadcast(): UseBroadcastReturn {
   const [listenerCount, setListenerCount] = useState(0)
   const [connectionState, setConnectionState] = useState('disconnected')
   const [currentBroadcast, setCurrentBroadcast] = useState<Broadcast | null>(null)
+  const [lastSavedRecording, setLastSavedRecording] = useState<RecordingWithChannel | null>(null)
+  const [isRecording, setIsRecording] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [availableMics, setAvailableMics] = useState<MediaDeviceInfo[]>([])
   const [selectedMicId, setSelectedMicId] = useState<string | null>(null)
@@ -132,6 +141,73 @@ export function useBroadcast(): UseBroadcastReturn {
     setIsTesting(false)
   }, [])
 
+  const startAudioRecording = useCallback((sourceTrack: MediaStreamTrack) => {
+    try {
+      if (typeof MediaRecorder === 'undefined') return
+      const clonedTrack = sourceTrack.clone()
+      const recStream = new MediaStream([clonedTrack])
+      recordingStreamRef.current = recStream
+      recordedChunksRef.current = []
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+      ]
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t))
+      const recorder = mimeType
+        ? new MediaRecorder(recStream, { mimeType })
+        : new MediaRecorder(recStream)
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data)
+        }
+      }
+
+      recorder.start(1000)
+      mediaRecorderRef.current = recorder
+      setIsRecording(true)
+    } catch (recErr) {
+      console.warn('Could not start local audio recording:', recErr)
+    }
+  }, [])
+
+  const stopAudioRecording = useCallback(async (): Promise<Blob | null> => {
+    const recorder = mediaRecorderRef.current
+    if (!recorder) {
+      setIsRecording(false)
+      return null
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      const mime = recorder.mimeType || 'audio/webm'
+      if (recorder.state === 'inactive') {
+        const chunks = recordedChunksRef.current
+        resolve(chunks.length > 0 ? new Blob(chunks, { type: mime }) : null)
+        return
+      }
+      recorder.onstop = () => {
+        const chunks = recordedChunksRef.current
+        resolve(chunks.length > 0 ? new Blob(chunks, { type: mime }) : null)
+      }
+      try {
+        recorder.stop()
+      } catch {
+        resolve(null)
+      }
+    })
+
+    mediaRecorderRef.current = null
+    recordedChunksRef.current = []
+    if (recordingStreamRef.current) {
+      recordingStreamRef.current.getTracks().forEach((t) => t.stop())
+      recordingStreamRef.current = null
+    }
+    setIsRecording(false)
+    return blob
+  }, [])
+
   // Start broadcast
   const startBroadcast = useCallback(
     async (channelId: string, programId?: string, title?: string) => {
@@ -142,6 +218,7 @@ export function useBroadcast(): UseBroadcastReturn {
 
       stopMicTest()
       setError(null)
+      setLastSavedRecording(null)
       setConnectionState('connecting')
 
       try {
@@ -261,11 +338,11 @@ export function useBroadcast(): UseBroadcastReturn {
             })
 
             room.on(RoomEvent.ParticipantConnected, () => {
-              setListenerCount(room.numParticipants - 1)
+              setListenerCount(room.remoteParticipants.size)
             })
 
             room.on(RoomEvent.ParticipantDisconnected, () => {
-              setListenerCount(Math.max(0, room.numParticipants - 2))
+              setListenerCount(room.remoteParticipants.size)
             })
 
             await room.connect(LIVEKIT_URL, token)
@@ -285,6 +362,7 @@ export function useBroadcast(): UseBroadcastReturn {
               if (track.kind === Track.Kind.Audio) {
                 const mediaStream = new MediaStream([track.mediaStreamTrack])
                 monitorAudioLevel(mediaStream)
+                startAudioRecording(track.mediaStreamTrack)
               }
             }
 
@@ -308,30 +386,45 @@ export function useBroadcast(): UseBroadcastReturn {
             })
             testStreamRef.current = stream
             monitorAudioLevel(stream)
+            const audioTrack = stream.getAudioTracks()[0]
+            if (audioTrack) {
+              startAudioRecording(audioTrack)
+            }
           } catch (micErr) {
             console.error('Microphone capture error:', micErr)
           }
         }
 
         // Inform central broadcast server for cross-device synchronization
-        fetch('/api/broadcast', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'start',
-            channelId,
-            title: title || 'Transmisión en vivo',
-            roomName,
-            id: broadcast.id,
-          }),
-        }).catch((err) => console.warn('Could not notify broadcast API:', err))
+        try {
+          const apiRes = await fetch('/api/broadcast', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'start',
+              channelId,
+              title: title || 'Transmisión en vivo',
+              roomName,
+              id: broadcast.id,
+            }),
+          })
+          if (apiRes.ok) {
+            const apiData = await apiRes.json()
+            if (apiData.broadcast) {
+              broadcast = { ...broadcast, ...apiData.broadcast }
+            }
+          }
+        } catch (err) {
+          console.warn('Could not notify broadcast API:', err)
+        }
 
         setCurrentBroadcast(broadcast)
         setIsConnected(true)
         setIsBroadcasting(true)
         setConnectionState('connected')
+        durationRef.current = 0
         setDuration(0)
-        setListenerCount(1)
+        setListenerCount(roomRef.current ? roomRef.current.remoteParticipants.size : 0)
 
         // Synchronize with RadioContext and local storage
         localStorage.setItem(
@@ -345,8 +438,12 @@ export function useBroadcast(): UseBroadcastReturn {
         window.dispatchEvent(new CustomEvent('radio_broadcast_change', { detail: broadcast }))
 
         // Start duration timer
+        if (timerRef.current) {
+          clearInterval(timerRef.current)
+        }
         timerRef.current = setInterval(() => {
-          setDuration((prev) => prev + 1)
+          durationRef.current += 1
+          setDuration(durationRef.current)
         }, 1000)
       } catch (err) {
         console.error('Broadcast error:', err)
@@ -354,12 +451,15 @@ export function useBroadcast(): UseBroadcastReturn {
         setConnectionState('disconnected')
       }
     },
-    [profile, selectedMicId, monitorAudioLevel, stopMicTest]
+    [profile, selectedMicId, monitorAudioLevel, stopMicTest, startAudioRecording]
   )
 
   // Stop broadcast
   const stopBroadcast = useCallback(async () => {
     try {
+      const broadcastSnapshot = currentBroadcast
+      const finalDuration = durationRef.current
+
       // Stop timer
       if (timerRef.current) {
         clearInterval(timerRef.current)
@@ -370,6 +470,49 @@ export function useBroadcast(): UseBroadcastReturn {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current)
         animationFrameRef.current = null
+      }
+
+      // Finalize recording BEFORE stopping audio tracks
+      const recordedBlob = await stopAudioRecording()
+      if (recordedBlob && recordedBlob.size > 0 && broadcastSnapshot) {
+        try {
+          const savedRec = await saveLocalRecording({
+            broadcastId: broadcastSnapshot.id,
+            channelId: broadcastSnapshot.channel_id,
+            title: broadcastSnapshot.title || 'Transmisión Escolar en Vivo',
+            durationSeconds: Math.max(1, finalDuration),
+            blob: recordedBlob,
+          })
+          setLastSavedRecording(savedRec)
+
+          // Best-effort Supabase upload if database/storage is reachable
+          if (!broadcastSnapshot.id.startsWith('broadcast-')) {
+            try {
+              const filePath = `${broadcastSnapshot.channel_id}/${savedRec.id}.webm`
+              const { error: uploadErr } = await supabase.storage
+                .from('recordings')
+                .upload(filePath, recordedBlob, { contentType: recordedBlob.type || 'audio/webm' })
+
+              if (!uploadErr) {
+                const { data: urlData } = supabase.storage.from('recordings').getPublicUrl(filePath)
+                await supabase.from('recordings').insert({
+                  broadcast_id: broadcastSnapshot.id,
+                  program_id: broadcastSnapshot.program_id,
+                  channel_id: broadcastSnapshot.channel_id,
+                  title: savedRec.title,
+                  file_path: filePath,
+                  file_url: urlData.publicUrl,
+                  file_size_bytes: recordedBlob.size,
+                  duration_seconds: Math.max(1, finalDuration),
+                  status: 'ready',
+                  is_published: false,
+                })
+              }
+            } catch {}
+          }
+        } catch (saveErr) {
+          console.warn('Could not save recording:', saveErr)
+        }
       }
 
       // Disconnect from LiveKit
@@ -394,30 +537,37 @@ export function useBroadcast(): UseBroadcastReturn {
       window.dispatchEvent(new CustomEvent('radio_broadcast_change', { detail: null }))
 
       // Notify central broadcast server
-      fetch('/api/broadcast', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'stop' }),
-      }).catch((err) => console.warn('Could not notify broadcast stop:', err))
+      try {
+        await fetch('/api/broadcast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'stop',
+            roomName: broadcastSnapshot?.livekit_room_name,
+          }),
+        })
+      } catch (err) {
+        console.warn('Could not notify broadcast stop:', err)
+      }
 
       // Update broadcast record
-      if (currentBroadcast && !currentBroadcast.id.startsWith('broadcast-')) {
+      if (broadcastSnapshot && !broadcastSnapshot.id.startsWith('broadcast-')) {
         try {
           await supabase
             .from('broadcasts')
             .update({
               status: 'ended',
               ended_at: new Date().toISOString(),
-              duration_seconds: duration,
+              duration_seconds: finalDuration,
             })
-            .eq('id', currentBroadcast.id)
+            .eq('id', broadcastSnapshot.id)
 
           // Update program status if linked
-          if (currentBroadcast.program_id) {
+          if (broadcastSnapshot.program_id) {
             await supabase
               .from('programs')
               .update({ status: 'completed' })
-              .eq('id', currentBroadcast.program_id)
+              .eq('id', broadcastSnapshot.program_id)
           }
         } catch {}
       }
@@ -426,6 +576,7 @@ export function useBroadcast(): UseBroadcastReturn {
       setIsBroadcasting(false)
       setIsMicEnabled(true)
       setAudioLevel(0)
+      durationRef.current = 0
       setDuration(0)
       setListenerCount(0)
       setConnectionState('disconnected')
@@ -434,7 +585,7 @@ export function useBroadcast(): UseBroadcastReturn {
       console.error('Error stopping broadcast:', err)
       setError('Error al finalizar la transmisión')
     }
-  }, [currentBroadcast, duration])
+  }, [currentBroadcast, stopAudioRecording])
 
   // Toggle mic
   const toggleMic = useCallback(() => {
@@ -444,6 +595,11 @@ export function useBroadcast(): UseBroadcastReturn {
     }
     if (testStreamRef.current) {
       testStreamRef.current.getAudioTracks().forEach((track) => {
+        track.enabled = enabled
+      })
+    }
+    if (recordingStreamRef.current) {
+      recordingStreamRef.current.getAudioTracks().forEach((track) => {
         track.enabled = enabled
       })
     }
@@ -459,6 +615,7 @@ export function useBroadcast(): UseBroadcastReturn {
       if (roomRef.current) roomRef.current.disconnect()
       if (audioContextRef.current) audioContextRef.current.close()
       if (testStreamRef.current) testStreamRef.current.getTracks().forEach((t) => t.stop())
+      if (recordingStreamRef.current) recordingStreamRef.current.getTracks().forEach((t) => t.stop())
     }
   }, [])
 
@@ -471,6 +628,8 @@ export function useBroadcast(): UseBroadcastReturn {
     listenerCount,
     connectionState,
     currentBroadcast,
+    lastSavedRecording,
+    isRecording,
     error,
     availableMics,
     selectedMicId,

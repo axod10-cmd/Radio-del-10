@@ -10,24 +10,24 @@ import { formatListenerCount } from '../../utils/formatters'
 
 export const AudioPlayer: React.FC = () => {
   const { currentBroadcast, currentProgram, currentChannel, isLive, listenerCount } = useRadio()
-  const { isConnected, isPlaying, volume, error, connect, setVolume, togglePlay } =
+  const { isConnected, isPlaying, volume, error, connect, disconnect, setVolume, togglePlay } =
     useListener()
 
-  // Auto connect when live broadcast is detected and room is available
+  // Disconnect listener if the live broadcast ends
   useEffect(() => {
-    if (isLive && currentBroadcast?.livekit_room_name && !isConnected) {
-      // Don't auto-play without user action due to browser autoplay policies, but prepare connection
+    if (!isLive && isConnected) {
+      disconnect()
     }
-  }, [isLive, currentBroadcast, isConnected])
+  }, [isLive, isConnected, disconnect])
+
+  const resolvedRoomName =
+    currentBroadcast?.livekit_room_name ||
+    `radio-${currentChannel?.slug || currentBroadcast?.channel_id || 'enigma-tv'}`
 
   const handlePlayToggle = () => {
     if (!isLive) return
-    const roomName =
-      currentBroadcast?.livekit_room_name ||
-      `radio-${currentChannel?.slug || currentBroadcast?.channel_id || 'enigma-tv'}`
-
     if (!isConnected) {
-      connect(roomName)
+      connect(resolvedRoomName)
     } else {
       togglePlay()
     }
@@ -186,7 +186,7 @@ export const AudioPlayer: React.FC = () => {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => currentBroadcast?.livekit_room_name && connect(currentBroadcast.livekit_room_name)}
+              onClick={() => connect(resolvedRoomName)}
               className="ml-auto text-xs py-1 px-2.5"
             >
               Reintentar

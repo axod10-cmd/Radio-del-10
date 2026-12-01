@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
-import type { Recording, Channel } from '../../types/database'
+import {
+  getLocalRecordings,
+  togglePublishLocalRecording,
+  deleteLocalRecording,
+  type RecordingWithChannel,
+} from '../../lib/localRecordings'
 import { Card } from '../../components/ui/Card'
 import { Button } from '../../components/ui/Button'
 import { Spinner } from '../../components/ui/Spinner'
@@ -17,27 +22,33 @@ import {
 } from 'lucide-react'
 import { formatDate, formatDuration, formatFileSize } from '../../utils/formatters'
 
-interface RecordingWithChannel extends Recording {
-  channel?: Channel
-}
-
 export const RecordingsPage: React.FC = () => {
   const [recordings, setRecordings] = useState<RecordingWithChannel[]>([])
   const [loading, setLoading] = useState(true)
   const [activeAudio, setActiveAudio] = useState<{ id: string; audio: HTMLAudioElement } | null>(null)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [deletingRec, setDeletingRec] = useState<Recording | null>(null)
+  const [deletingRec, setDeletingRec] = useState<RecordingWithChannel | null>(null)
 
   const loadRecordings = async () => {
     try {
       setLoading(true)
-      const { data, error } = await supabase
-        .from('recordings')
-        .select('*, channel:channels(*)')
-        .order('recorded_at', { ascending: false })
+      const localRecs = await getLocalRecordings(false)
+      let remoteRecs: RecordingWithChannel[] = []
 
-      if (error) throw error
-      setRecordings(data || [])
+      try {
+        const { data, error } = await supabase
+          .from('recordings')
+          .select('*, channel:channels(*)')
+          .order('recorded_at', { ascending: false })
+        if (!error && data) {
+          remoteRecs = data
+        }
+      } catch {}
+
+      const merged = [...localRecs, ...remoteRecs].sort(
+        (a, b) => new Date(b.recorded_at || 0).getTime() - new Date(a.recorded_at || 0).getTime()
+      )
+      setRecordings(merged)
     } catch (err) {
       console.error('Error loading recordings:', err)
     } finally {
@@ -83,21 +94,28 @@ export const RecordingsPage: React.FC = () => {
     }
   }
 
-  const handleTogglePublish = async (rec: Recording) => {
+  const handleTogglePublish = async (rec: RecordingWithChannel) => {
     try {
       const nextState = !rec.is_published
-      const { error } = await supabase
-        .from('recordings')
-        .update({
-          is_published: nextState,
-          status: nextState ? 'published' : 'ready',
-          published_at: nextState ? new Date().toISOString() : null,
-        })
-        .eq('id', rec.id)
-
-      if (error) throw error
+      if (rec.isLocal || rec.id.startsWith('local-rec-')) {
+        await togglePublishLocalRecording(rec.id, nextState)
+      } else {
+        const { error } = await supabase
+          .from('recordings')
+          .update({
+            is_published: nextState,
+            status: nextState ? 'published' : 'ready',
+            published_at: nextState ? new Date().toISOString() : null,
+          })
+          .eq('id', rec.id)
+        if (error) throw error
+      }
       setRecordings((prev) =>
-        prev.map((r) => (r.id === rec.id ? { ...r, is_published: nextState } : r))
+        prev.map((r) =>
+          r.id === rec.id
+            ? { ...r, is_published: nextState, status: nextState ? 'published' : 'ready' }
+            : r
+        )
       )
     } catch (err) {
       console.error('Error toggling publication:', err)
@@ -107,12 +125,15 @@ export const RecordingsPage: React.FC = () => {
   const handleDelete = async () => {
     if (!deletingRec) return
     try {
-      const { error } = await supabase
-        .from('recordings')
-        .delete()
-        .eq('id', deletingRec.id)
-
-      if (error) throw error
+      if (deletingRec.isLocal || deletingRec.id.startsWith('local-rec-')) {
+        await deleteLocalRecording(deletingRec.id)
+      } else {
+        const { error } = await supabase
+          .from('recordings')
+          .delete()
+          .eq('id', deletingRec.id)
+        if (error) throw error
+      }
       await loadRecordings()
       setDeletingRec(null)
     } catch (err) {

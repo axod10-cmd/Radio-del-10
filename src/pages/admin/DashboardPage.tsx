@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { getLocalRecordings } from '../../lib/localRecordings'
 import { useRadio } from '../../context/RadioContext'
 import { useAuth } from '../../context/AuthContext'
 import { StatsCard } from '../../components/ui/StatsCard'
@@ -47,6 +48,7 @@ export const DashboardPage: React.FC = () => {
           usrCount,
           progsRes,
           recsRes,
+          localRecs,
         ] = await Promise.all([
           supabase.from('chat_messages').select('*', { count: 'exact', head: true }),
           supabase.from('rejected_messages').select('*', { count: 'exact', head: true }),
@@ -55,18 +57,19 @@ export const DashboardPage: React.FC = () => {
           supabase.from('profiles').select('*', { count: 'exact', head: true }),
           supabase.from('programs').select('*, channel:channels(name, color)').limit(5),
           supabase.from('recordings').select('*, channel:channels(name, color)').limit(5),
+          getLocalRecordings(false),
         ])
 
         setStats({
           totalMessages: msgCount.count || 0,
           rejectedMessages: rejCount.count || 0,
-          totalRecordings: recCount.count || 0,
+          totalRecordings: (recCount.count || 0) + localRecs.length,
           totalPrograms: progCount.count || 0,
           totalUsers: usrCount.count || 0,
         })
 
         setRecentPrograms(progsRes.data || [])
-        setRecentRecordings(recsRes.data || [])
+        setRecentRecordings([...localRecs, ...(recsRes.data || [])].slice(0, 5))
       } catch (err) {
         console.error('Error loading dashboard stats:', err)
       } finally {

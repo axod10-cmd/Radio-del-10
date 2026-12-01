@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { getLocalRecordings } from '../../lib/localRecordings'
 import type { Channel, Program, Recording } from '../../types/database'
 import { Card } from '../../components/ui/Card'
 import { Spinner } from '../../components/ui/Spinner'
@@ -31,13 +32,19 @@ export const ChannelPage: React.FC = () => {
           const fallback = DEFAULT_CHANNELS.find((c) => c.slug === slug)
           if (fallback) {
             setChannel(fallback)
+            const localRecs = await getLocalRecordings(true)
+            setRecordings(
+              localRecs.filter(
+                (r) => r.channel_id === fallback.id || r.channel_id === fallback.slug
+              )
+            )
             return
           }
           throw chanErr
         }
         setChannel(chanData)
 
-        const [progsRes, recsRes] = await Promise.all([
+        const [progsRes, recsRes, localRecs] = await Promise.all([
           supabase
             .from('programs')
             .select('*')
@@ -49,10 +56,14 @@ export const ChannelPage: React.FC = () => {
             .eq('channel_id', chanData.id)
             .eq('is_published', true)
             .order('recorded_at', { ascending: false }),
+          getLocalRecordings(true),
         ])
 
         setPrograms(progsRes.data || [])
-        setRecordings(recsRes.data || [])
+        const channelLocalRecs = localRecs.filter(
+          (r) => r.channel_id === chanData.id || r.channel_id === chanData.slug
+        )
+        setRecordings([...channelLocalRecs, ...(recsRes.data || [])])
       } catch (err) {
         console.error('Error loading channel details:', err)
       } finally {

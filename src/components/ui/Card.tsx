@@ -21,9 +21,12 @@ export const Card: React.FC<CardProps> = ({
     lg: 'p-7',
   }
 
+  const hasCustomBg = /(?:^|\s)bg-/.test(className)
+  const hasCustomBorder = /(?:^|\s)border-(?!0|2|4|8|x|y|t|b|l|r|dashed|solid|dotted)/.test(className)
+
   const glassStyle = glass
-    ? 'bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-white/20 dark:border-slate-800/80 shadow-xl'
-    : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 shadow-sm'
+    ? `${hasCustomBg ? '' : 'bg-white/80 dark:bg-slate-900/80'} backdrop-blur-md ${hasCustomBorder ? '' : 'border-white/20 dark:border-slate-800/80'} shadow-xl`
+    : `${hasCustomBg ? '' : 'bg-white dark:bg-slate-900'} ${hasCustomBorder ? '' : 'border-slate-200/80 dark:border-slate-800'} shadow-sm`
 
   return (
     <div

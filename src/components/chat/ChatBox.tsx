@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { MessageSquare, UserCheck, ShieldAlert, Radio } from 'lucide-react'
 import { useRadio } from '../../context/RadioContext'
+import { useAuth } from '../../context/AuthContext'
 import { useChat } from '../../hooks/useChat'
 import { ChatMessage } from './ChatMessage'
 import { ChatInput } from './ChatInput'
@@ -11,11 +12,16 @@ import { Spinner } from '../ui/Spinner'
 
 export const ChatBox: React.FC = () => {
   const { currentBroadcast, chatSettings, isLive } = useRadio()
+  const { profile } = useAuth()
   const broadcastId = currentBroadcast?.id || null
+  const roomName = currentBroadcast?.livekit_room_name || null
+  const isModerator = profile?.role === 'superadmin' || profile?.role === 'docente'
 
   const { messages, sendMessage, loading } = useChat({
     broadcastId,
+    roomName,
     chatSettings,
+    isModerator,
   })
 
   const [alias, setAlias] = useState<string | null>(() => {

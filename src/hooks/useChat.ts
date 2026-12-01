@@ -7,7 +7,9 @@ import type { ChatMessage, ChatSettings } from '../types/database'
 
 interface UseChatOptions {
   broadcastId: string | null
+  roomName?: string | null
   chatSettings: ChatSettings | null
+  isModerator?: boolean
 }
 
 interface UseChatReturn {
@@ -17,7 +19,12 @@ interface UseChatReturn {
   error: string | null
 }
 
-export function useChat({ broadcastId, chatSettings }: UseChatOptions): UseChatReturn {
+export function useChat({
+  broadcastId,
+  roomName,
+  chatSettings,
+  isModerator = false,
+}: UseChatOptions): UseChatReturn {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -25,66 +32,70 @@ export function useChat({ broadcastId, chatSettings }: UseChatOptions): UseChatR
   const lastMessage = useRef<string>('')
   const sessionId = useRef(generateSessionId())
 
-  // Fetch existing messages
+  // Fetch & poll existing messages via /api/chat (cross-device via LiveKit room metadata)
   useEffect(() => {
-    if (!broadcastId) {
+    if (!broadcastId && !roomName) {
       setMessages([])
       return
     }
 
+    let cancelled = false
     setLoading(true)
-    supabase
-      .from('chat_messages')
-      .select('*')
-      .eq('broadcast_id', broadcastId)
-      .order('created_at', { ascending: true })
-      .limit(200)
-      .then(({ data, error: fetchError }) => {
-        if (fetchError) {
-          setError('Error al cargar mensajes')
-        } else {
-          setMessages(data || [])
-        }
-        setLoading(false)
-      })
 
-    // Subscribe to new messages
-    const channel = supabase
-      .channel(`chat:${broadcastId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'chat_messages',
-          filter: `broadcast_id=eq.${broadcastId}`,
-        },
-        (payload) => {
-          setMessages((prev) => [...prev, payload.new as ChatMessage])
+    const fetchMessages = async () => {
+      try {
+        const params = new URLSearchParams()
+        if (roomName) params.set('roomName', roomName)
+        if (broadcastId) params.set('broadcastId', broadcastId)
+
+        const res = await fetch(`/api/chat?${params.toString()}`)
+        if (res.ok && !cancelled) {
+          const data = await res.json()
+          if (Array.isArray(data.messages)) {
+            setMessages(data.messages)
+            setError(null)
+            setLoading(false)
+            return
+          }
         }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'DELETE',
-          schema: 'public',
-          table: 'chat_messages',
-          filter: `broadcast_id=eq.${broadcastId}`,
-        },
-        (payload) => {
-          setMessages((prev) => prev.filter((m) => m.id !== payload.old.id))
-        }
-      )
-      .subscribe()
+      } catch {}
+
+      // Secondary fallback to Supabase if available
+      if (broadcastId) {
+        try {
+          const { data, error: fetchError } = await supabase
+            .from('chat_messages')
+            .select('*')
+            .eq('broadcast_id', broadcastId)
+            .order('created_at', { ascending: true })
+            .limit(200)
+
+          if (!cancelled && !fetchError && data) {
+            setMessages(data)
+            setError(null)
+          }
+        } catch {}
+      }
+
+      if (!cancelled) {
+        setLoading(false)
+      }
+    }
+
+    fetchMessages()
+
+    // Poll every 2.5 seconds for real-time cross-device chat
+    const pollInterval = setInterval(fetchMessages, 2500)
 
     return () => {
-      channel.unsubscribe()
+      cancelled = true
+      clearInterval(pollInterval)
     }
-  }, [broadcastId])
+  }, [broadcastId, roomName])
 
   const sendMessage = useCallback(
     async (content: string): Promise<{ success: boolean; error?: string }> => {
-      if (!broadcastId) {
+      if (!broadcastId && !roomName) {
         return { success: false, error: 'No hay transmisión activa' }
       }
 
@@ -137,40 +148,76 @@ export function useChat({ broadcastId, chatSettings }: UseChatOptions): UseChatR
       // Content moderation
       const moderationResult = moderateMessage(trimmed)
       if (!moderationResult.allowed) {
-        // Log rejected message
-        await supabase.from('rejected_messages').insert({
-          broadcast_id: broadcastId,
-          alias: sessionStorage.getItem('chat_alias') || 'Anónimo',
-          content: trimmed,
-          reason: moderationResult.reason || 'Contenido inapropiado',
-          matched_filter: moderationResult.matchedFilter || '',
-          session_id: sessionId.current,
-        })
-        return { success: false, error: 'Tu mensaje no pudo publicarse porque no cumple las normas de convivencia' }
+        try {
+          await supabase.from('rejected_messages').insert({
+            broadcast_id: broadcastId,
+            alias: sessionStorage.getItem('chat_alias') || 'Anónimo',
+            content: trimmed,
+            reason: moderationResult.reason || 'Contenido inapropiado',
+            matched_filter: moderationResult.matchedFilter || '',
+            session_id: sessionId.current,
+          })
+        } catch {}
+        return {
+          success: false,
+          error: 'Tu mensaje no pudo publicarse porque no cumple las normas de convivencia',
+        }
       }
 
       // Sanitize
       const sanitized = sanitizeText(trimmed)
       const alias = sessionStorage.getItem('chat_alias') || 'Oyente'
 
-      // Insert message
-      const { error: insertError } = await supabase.from('chat_messages').insert({
-        broadcast_id: broadcastId,
-        alias,
-        content: sanitized,
-        session_id: sessionId.current,
-        is_moderator: false,
-      })
+      // Send to /api/chat
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            broadcastId,
+            roomName,
+            alias,
+            content: sanitized,
+            sessionId: sessionId.current,
+            isModerator,
+          }),
+        })
 
-      if (insertError) {
-        return { success: false, error: 'Error al enviar el mensaje. Intentá nuevamente.' }
+        if (res.ok) {
+          const data = await res.json()
+          if (data.message) {
+            setMessages((prev) =>
+              prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+            )
+            messageTimestamps.current.push(now)
+            lastMessage.current = trimmed
+            return { success: true }
+          }
+        }
+      } catch (err) {
+        console.warn('Could not send message to /api/chat:', err)
       }
 
-      messageTimestamps.current.push(now)
-      lastMessage.current = trimmed
-      return { success: true }
+      // Fallback to Supabase if reachable
+      try {
+        const { error: insertError } = await supabase.from('chat_messages').insert({
+          broadcast_id: broadcastId,
+          alias,
+          content: sanitized,
+          session_id: sessionId.current,
+          is_moderator: isModerator,
+        })
+
+        if (!insertError) {
+          messageTimestamps.current.push(now)
+          lastMessage.current = trimmed
+          return { success: true }
+        }
+      } catch {}
+
+      return { success: false, error: 'Error al enviar el mensaje. Intentá nuevamente.' }
     },
-    [broadcastId, chatSettings]
+    [broadcastId, roomName, chatSettings, isModerator]
   )
 
   return { messages, sendMessage, loading, error }

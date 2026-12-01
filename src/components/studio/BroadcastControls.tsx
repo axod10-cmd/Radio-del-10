@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Radio,
   Mic,
@@ -8,6 +9,9 @@ import {
   AlertCircle,
   Play,
   Square,
+  CheckCircle2,
+  Download,
+  Disc,
 } from 'lucide-react'
 import { useBroadcast } from '../../hooks/useBroadcast'
 import { useRadio } from '../../context/RadioContext'
@@ -16,7 +20,8 @@ import { MicSelector } from './MicSelector'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
-import { formatDuration } from '../../utils/formatters'
+import { ROUTES } from '../../config/constants'
+import { formatDuration, formatFileSize } from '../../utils/formatters'
 
 export const BroadcastControls: React.FC = () => {
   const { channels } = useRadio()
@@ -27,6 +32,8 @@ export const BroadcastControls: React.FC = () => {
     duration,
     listenerCount,
     connectionState,
+    lastSavedRecording,
+    isRecording,
     error,
     availableMics,
     selectedMicId,
@@ -108,9 +115,17 @@ export const BroadcastControls: React.FC = () => {
         {/* Duration Timer */}
         <Card className="bg-slate-900 border-slate-800 p-4 flex items-center justify-between">
           <div className="space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Tiempo en el Aire
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Tiempo en el Aire
+              </span>
+              {isBroadcasting && isRecording && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 text-[9px] font-black uppercase tracking-wider">
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                  REC
+                </span>
+              )}
+            </div>
             <p className="text-2xl font-mono font-black text-white">
               {formatDuration(duration)}
             </p>
@@ -245,6 +260,43 @@ export const BroadcastControls: React.FC = () => {
             <div className="space-y-1">
               <strong className="font-bold block text-rose-200">Aviso del Sistema</strong>
               <span>{error}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Last Saved Recording Confirmation */}
+        {lastSavedRecording && !isBroadcasting && (
+          <div className="p-4 rounded-xl bg-emerald-950/60 border border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-200">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <strong className="font-bold block text-emerald-100">
+                  Grabación guardada automáticamente
+                </strong>
+                <span className="text-emerald-300/90">
+                  "{lastSavedRecording.title}" — {formatDuration(lastSavedRecording.duration_seconds || 0)} (
+                  {formatFileSize(lastSavedRecording.file_size_bytes || 0)})
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {lastSavedRecording.file_url && (
+                <a
+                  href={lastSavedRecording.file_url}
+                  download={`${lastSavedRecording.title}.webm`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descargar</span>
+                </a>
+              )}
+              <Link
+                to={ROUTES.ADMIN_RECORDINGS}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold transition-colors"
+              >
+                <Disc className="w-3.5 h-3.5" />
+                <span>Ver en Grabaciones</span>
+              </Link>
             </div>
           </div>
         )}

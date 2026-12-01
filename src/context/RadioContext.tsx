@@ -57,14 +57,30 @@ export function RadioProvider({ children }: { children: ReactNode }) {
                 c.slug === data.broadcast.channel_id
             ) || channels[0]
           setCurrentChannel(chan || null)
-          setListenerCount(data.broadcast.listener_count || 1)
+          setListenerCount(data.broadcast.listener_count ?? 0)
           return
-        } else if (data.isLive === false && !localStorage.getItem('radio10_active_broadcast')) {
-          setCurrentBroadcast(null)
-          setCurrentChannel(null)
-          setCurrentProgram(null)
-          setListenerCount(0)
-          return
+        } else if (data.isLive === false) {
+          const localActive = localStorage.getItem('radio10_active_broadcast')
+          let keepLocal = false
+          if (localActive) {
+            try {
+              const parsed = JSON.parse(localActive)
+              if (parsed.startedAt && Date.now() - parsed.startedAt < 15000) {
+                keepLocal = true
+              } else {
+                localStorage.removeItem('radio10_active_broadcast')
+              }
+            } catch {
+              localStorage.removeItem('radio10_active_broadcast')
+            }
+          }
+          if (!keepLocal) {
+            setCurrentBroadcast(null)
+            setCurrentChannel(null)
+            setCurrentProgram(null)
+            setListenerCount(0)
+            return
+          }
         }
       }
     } catch {}
