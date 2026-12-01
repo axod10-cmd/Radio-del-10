@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useRadio } from '../../context/RadioContext'
 import { AudioPlayer } from '../../components/player/AudioPlayer'
 import { ChatBox } from '../../components/chat/ChatBox'
+import { InstallAppButton } from '../../components/pwa/InstallAppButton'
 import { Card } from '../../components/ui/Card'
 import { Button } from '../../components/ui/Button'
 import {
@@ -62,6 +63,7 @@ export const HomePage: React.FC = () => {
                 Escuchar Grabaciones
               </Button>
             </Link>
+            <InstallAppButton variant="hero" />
           </div>
         </div>
       </div>

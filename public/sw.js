@@ -1,9 +1,10 @@
-const CACHE_NAME = 'radio-escolar-v2'
+const CACHE_NAME = 'radio-escolar-v3'
 const ASSETS_TO_CACHE = [
   '/manifest.json',
   '/favicon.svg',
-  '/icons/icon-192.svg',
-  '/icons/icon-512.svg'
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/apple-touch-icon.png'
 ]
 
 // Install event: cache static icons/manifest

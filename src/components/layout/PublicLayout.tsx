@@ -4,6 +4,7 @@ import { Radio, Calendar, Archive, LogIn, Menu, X, Shield, Mic, Headphones } fro
 import { useRadio } from '../../context/RadioContext'
 import { useAuth } from '../../context/AuthContext'
 import { LiveIndicator } from '../player/LiveIndicator'
+import { InstallAppButton } from '../pwa/InstallAppButton'
 import { APP_NAME, INSTITUTION_NAME, ROUTES } from '../../config/constants'
 
 export const PublicLayout: React.FC = () => {
@@ -66,8 +67,9 @@ export const PublicLayout: React.FC = () => {
             ))}
           </nav>
 
-          {/* Right actions: Auth button or Panel link */}
-          <div className="hidden md:flex items-center gap-3">
+          {/* Right actions: Install App + Auth button or Panel link */}
+          <div className="hidden md:flex items-center gap-2.5">
+            <InstallAppButton variant="header" />
             {user ? (
               <div className="flex items-center gap-2">
                 {(profile?.can_broadcast || profile?.role === 'docente' || profile?.role === 'superadmin') && (
@@ -98,9 +100,10 @@ export const PublicLayout: React.FC = () => {
             )}
           </div>
 
-          {/* Mobile hamburger */}
+          {/* Mobile install icon & hamburger */}
           <div className="flex items-center gap-2 md:hidden">
             {isLive && <LiveIndicator size="sm" showText={false} />}
+            <InstallAppButton variant="icon" />
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
@@ -131,6 +134,7 @@ export const PublicLayout: React.FC = () => {
             ))}
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-2">
+              <InstallAppButton variant="mobileDrawer" onAfterClick={() => setMobileMenuOpen(false)} />
               {user ? (
                 <>
                   {(profile?.can_broadcast || profile?.role === 'docente' || profile?.role === 'superadmin') && (
