@@ -13,9 +13,10 @@ export interface LocalRecordingRecord {
   title: string
   description: string | null
   duration_seconds: number
-  file_size_bytes: number
+  file_size_bytes: number | null
   mime_type: string
-  blob: Blob
+  blob: Blob | null
+  external_url?: string | null
   is_published: boolean
   status: 'ready' | 'published'
   recorded_at: string
@@ -46,12 +47,21 @@ function openDB(): Promise<IDBDatabase> {
   })
 }
 
+function inferFormat(mimeType?: string): string {
+  if (!mimeType) return 'webm'
+  if (mimeType.includes('mpeg') || mimeType.includes('mp3')) return 'mp3'
+  if (mimeType.includes('wav')) return 'wav'
+  if (mimeType.includes('ogg')) return 'ogg'
+  if (mimeType.includes('mp4') || mimeType.includes('m4a') || mimeType.includes('aac')) return 'm4a'
+  return 'webm'
+}
+
 function mapToRecordingWithChannel(rec: LocalRecordingRecord): RecordingWithChannel {
   const matchedChannel =
     DEFAULT_CHANNELS.find((c) => c.id === rec.channel_id || c.slug === rec.channel_id) ||
     DEFAULT_CHANNELS[0]
 
-  const fileUrl = rec.blob ? URL.createObjectURL(rec.blob) : null
+  const fileUrl = rec.blob ? URL.createObjectURL(rec.blob) : rec.external_url || null
 
   return {
     id: rec.id,
@@ -64,43 +74,81 @@ function mapToRecordingWithChannel(rec: LocalRecordingRecord): RecordingWithChan
     file_url: fileUrl,
     file_size_bytes: rec.file_size_bytes,
     duration_seconds: rec.duration_seconds,
-    format: rec.mime_type?.includes('ogg') ? 'ogg' : 'webm',
+    format: inferFormat(rec.mime_type),
     status: rec.status,
     is_published: rec.is_published,
     published_by: null,
     published_at: rec.published_at,
     recorded_at: rec.recorded_at,
     expires_at: null,
-    consent_obtained: false,
+    consent_obtained: rec.is_published,
     created_at: rec.created_at,
     channel: matchedChannel,
     isLocal: true,
   }
 }
 
+export async function detectAudioDuration(fileOrUrl: File | Blob | string): Promise<number> {
+  return new Promise((resolve) => {
+    const isBlob = typeof fileOrUrl !== 'string'
+    const src = isBlob ? URL.createObjectURL(fileOrUrl) : fileOrUrl
+    const audio = new Audio()
+    let settled = false
+
+    const finish = (seconds: number) => {
+      if (settled) return
+      settled = true
+      if (isBlob) URL.revokeObjectURL(src)
+      resolve(Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 0)
+    }
+
+    const timer = setTimeout(() => finish(0), 3000)
+
+    audio.preload = 'metadata'
+    audio.onloadedmetadata = () => {
+      clearTimeout(timer)
+      finish(audio.duration)
+    }
+    audio.onerror = () => {
+      clearTimeout(timer)
+      finish(0)
+    }
+    audio.src = src
+  })
+}
+
 export async function saveLocalRecording(input: {
   broadcastId: string | null
   channelId: string | null
   title: string
+  description?: string | null
   durationSeconds: number
-  blob: Blob
+  blob?: Blob | null
+  externalUrl?: string | null
+  isPublished?: boolean
+  recordedAt?: string
 }): Promise<RecordingWithChannel> {
   const now = new Date().toISOString()
+  const isPublished = Boolean(input.isPublished)
   const record: LocalRecordingRecord = {
-    id: `local-rec-${Date.now()}`,
+    id: `local-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     broadcast_id: input.broadcastId,
     program_id: null,
     channel_id: input.channelId,
     title: input.title || 'Transmisión Escolar en Vivo',
-    description: 'Grabación automática realizada desde el Estudio de Transmisión.',
-    duration_seconds: Math.max(1, input.durationSeconds),
-    file_size_bytes: input.blob.size,
-    mime_type: input.blob.type || 'audio/webm',
-    blob: input.blob,
-    is_published: false,
-    status: 'ready',
-    recorded_at: now,
-    published_at: null,
+    description:
+      input.description !== undefined
+        ? input.description
+        : 'Grabación automática realizada desde el Estudio de Transmisión.',
+    duration_seconds: Math.max(0, Math.round(input.durationSeconds)),
+    file_size_bytes: input.blob ? input.blob.size : null,
+    mime_type: input.blob?.type || (input.externalUrl ? 'audio/mpeg' : 'audio/webm'),
+    blob: input.blob || null,
+    external_url: input.externalUrl || null,
+    is_published: isPublished,
+    status: isPublished ? 'published' : 'ready',
+    recorded_at: input.recordedAt || now,
+    published_at: isPublished ? now : null,
     created_at: now,
   }
 

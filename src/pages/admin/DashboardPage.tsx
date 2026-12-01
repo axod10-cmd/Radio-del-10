@@ -245,9 +245,14 @@ export const DashboardPage: React.FC = () => {
                 Últimas Grabaciones
               </h3>
             </div>
-            <Link to={ROUTES.ADMIN_RECORDINGS} className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-              Revisar →
-            </Link>
+            <div className="flex items-center gap-3">
+              <Link
+                to={ROUTES.ADMIN_RECORDINGS}
+                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+              >
+                Subir o revisar →
+              </Link>
+            </div>
           </div>
 
           {recentRecordings.length === 0 ? (
